@@ -1,0 +1,173 @@
+openapi: 3.0.3
+info:
+  title: Pluto Edukasi API v1
+  version: "1.0.0"
+  description: |
+    API integrasi pusat ekosistem Pluto Edukasi (Studio, Player, Kelas, Marketplace). Dahulu bernama Pluto Hub; endpoint dan prefiks token tidak berubah
+    dan aplikasi pejabat. Semua waktu memakai ISO-8601 dengan zona waktu; tanggal lokal dihitung dalam WIB (Asia/Jakarta).
+
+    **Autentikasi** — header `Authorization: Bearer <token>`:
+    - token pengguna (`hub_…`): dari `POST /auth/token` atau menu Akun › Token API; mewarisi scope pengguna.
+    - token layanan (`pms_…`): dibuat admin di menu Integrasi; untuk kiriman event server-ke-server.
+    - token perangkat (`pmd_…`): kredensial Player/IFP terdaftar; untuk sinkron offline.
+
+    **Galat** memakai format `{ "code": "...", "message": "...", "request_id": "..." }`.
+    Data di luar scope pejabat dijawab 404 (tidak membocorkan keberadaan data).
+servers:
+  - url: https://edukasi.rucisoft.id/api/v1
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  schemas:
+    Error:
+      type: object
+      properties: { code: { type: string }, message: { type: string }, request_id: { type: string }, errors: { type: object } }
+    Event:
+      type: object
+      required: [event_id, schema_version, event_type, occurred_at]
+      properties:
+        event_id: { type: string, format: uuid, description: "Kunci idempoten. Event dengan ID sama hanya dicatat sekali." }
+        schema_version: { type: integer, enum: [1] }
+        event_type:
+          type: string
+          enum: [LOGIN_SUCCESS, CONTENT_CREATED, CONTENT_UPDATED, CONTENT_VALIDATED, CONTENT_PUBLISHED, CONTENT_ARCHIVED, PLAYER_SESSION_STARTED, PLAYER_SESSION_COMPLETED, CLASS_CREATED, ASSESSMENT_CREATED, MARKETPLACE_SUBMITTED, MARKETPLACE_STATUS]
+        occurred_at: { type: string, format: date-time, description: "Waktu kejadian di perangkat. Event terlambat (> 24 jam) tetap diterima dan statistik hari terkait dihitung ulang." }
+        actor_uuid: { type: string, format: uuid, description: "UUID guru (token layanan). Untuk token pengguna identitas diambil dari token." }
+        actor_token: { type: string, description: "Token entitlement guru (Player offline)." }
+        device_id: { type: string, description: "Kode perangkat Player (token layanan)." }
+        content_id: { type: string, description: "ID materi Studio; satu ID = satu materi, revisi menjadi versi." }
+        metadata: { type: object, additionalProperties: true, description: "mis. title, subject, version, validator_role (guru/kurator; bukan ai), duration_sec" }
+    Ack:
+      type: object
+      properties:
+        event_id: { type: string }
+        status: { type: string, enum: [accepted, duplicate, rejected] }
+        reason: { type: string }
+security: [ { bearer: [] } ]
+paths:
+  /auth/token:
+    post:
+      summary: Tukar kredensial guru/pejabat menjadi token API
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties: { email: { type: string }, password: { type: string }, mfa_code: { type: string, description: "Wajib untuk akun internal/pejabat" }, name: { type: string, description: "Nama perangkat/aplikasi" } }
+      responses:
+        "201": { description: Token dibuat, content: { application/json: { schema: { type: object, properties: { access_token: { type: string }, token_type: { type: string }, expires_at: { type: string }, user: { type: object } } } } } }
+        "401": { description: Kredensial/MFA salah }
+  /events/batch:
+    post:
+      summary: Kirim batch event aktivitas (token layanan)
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [events], properties: { events: { type: array, maxItems: 500, items: { $ref: "#/components/schemas/Event" } } } }
+      responses:
+        "200": { description: Ack per event, content: { application/json: { schema: { type: object, properties: { results: { type: array, items: { $ref: "#/components/schemas/Ack" } }, summary: { type: object } } } } } }
+        "422": { description: Lebih dari 500 event / format salah }
+  /player/sync:
+    post:
+      summary: Sinkron offline Player/IFP (token perangkat)
+      description: batch_id idempoten — kiriman ulang batch yang sama mengembalikan ack yang sama dengan status duplicate.
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [batch_id, events], properties: { batch_id: { type: string, maxLength: 64 }, events: { type: array, items: { $ref: "#/components/schemas/Event" } } } }
+      responses:
+        "200": { description: Ack, content: { application/json: { schema: { type: object, properties: { batch_id: { type: string }, replayed: { type: boolean }, acks: { type: array, items: { $ref: "#/components/schemas/Ack" } } } } } } }
+  /memberships/me:
+    get:
+      summary: Hak layanan guru + token entitlement bertanda tangan (berlaku offline)
+      parameters: [ { name: user_uuid, in: query, required: false, schema: { type: string }, description: "Hanya untuk token layanan" } ]
+      responses:
+        "200": { description: "active, plan, features, valid_to, ai_quota, offline_grace_days, entitlement_token" }
+  /memberships/{id}/renew:
+    post:
+      summary: Ajukan perpanjangan kontrak (membuat kontrak baru, histori lama tetap)
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+      requestBody: { content: { application/json: { schema: { type: object, required: [months], properties: { months: { type: integer }, approval_ref: { type: string }, price: { type: number }, seat_limit: { type: integer } } } } } }
+      responses: { "200": { description: Kontrak perpanjangan (status pending) } }
+  /schools:
+    get:
+      summary: Data induk sekolah (NPSN, nama, jenjang, wilayah)
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: npsn, in: query, schema: { type: string } }
+        - { name: region_code, in: query, schema: { type: string } }
+      responses: { "200": { description: Daftar berhalaman } }
+  /schools/{id}/geocode:
+    post:
+      summary: Minta geocoding alamat sekolah (hasil selalu perlu konfirmasi manusia)
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+      responses: { "200": { description: "status: tunggal/kandidat/kosong/gagal/nonaktif, candidates[], requires_confirmation: true" } }
+  /workshops/{id}/register:
+    post:
+      summary: Daftarkan guru (token pengguna) ke angkatan workshop
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        "200": { description: "status confirmed / waitlisted (nomor antrean) / pending verifikasi" }
+        "409": { description: Sudah terdaftar / registrasi tidak dibuka }
+  /attendance/check-in:
+    post:
+      summary: Presensi QR sesi (idempoten; QR kedaluwarsa ditolak 410)
+      requestBody: { content: { application/json: { schema: { type: object, required: [session_token], properties: { session_token: { type: string } } } } } }
+      responses:
+        "200": { description: "status: tercatat / sudah_tercatat" }
+        "410": { description: QR kedaluwarsa }
+  /government/dashboard:
+    get:
+      summary: Ringkasan KPI & agregat sesuai scope pejabat
+      parameters: [ { name: program_id, in: query, schema: { type: integer } } ]
+      responses: { "200": { description: "program, kpis[], classes, counts, by_region[], freshness, scope" } }
+  /government/maps:
+    get:
+      summary: Titik/kluster sekolah terverifikasi dalam scope
+      parameters:
+        - { name: bbox, in: query, schema: { type: string }, description: "minLng,minLat,maxLng,maxLat" }
+        - { name: zoom, in: query, schema: { type: integer } }
+        - { name: layer, in: query, schema: { type: string, enum: [peserta, akses, aktivitas, materi, ifp, pembinaan] } }
+        - { name: level, in: query, schema: { type: string } }
+      responses: { "200": { description: "clusters[] (zoom < 13) atau points[]; unmapped (jumlah sekolah tanpa koordinat terverifikasi)" } }
+  /government/schools:
+    get: { summary: Daftar sekolah dalam scope, responses: { "200": { description: Daftar berhalaman } } }
+  /government/schools/{id}:
+    get:
+      summary: Profil sekolah (daftar guru hanya untuk scope detail)
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+      responses: { "200": { description: OK }, "404": { description: Di luar scope / tidak ada } }
+  /government/teachers:
+    get: { summary: Daftar guru peserta (PII minimal; scope detail), responses: { "200": { description: OK }, "403": { description: Scope agregat } } }
+  /government/follow-ups:
+    get: { summary: Tugas tindak lanjut dalam scope, responses: { "200": { description: OK } } }
+    post:
+      summary: Buat tindak lanjut (scope followup)
+      requestBody: { content: { application/json: { schema: { type: object, required: [title, assigned_to, due_at], properties: { alert_id: { type: integer }, school_id: { type: integer }, title: { type: string }, assigned_to: { type: integer }, due_at: { type: string, format: date }, priority: { type: string, enum: [tinggi, sedang, rendah] } } } } } }
+      responses: { "200": { description: OK } }
+  /government/reports:
+    post:
+      summary: Minta laporan (diproses di latar belakang; unduh via URL bertanda tangan)
+      requestBody: { content: { application/json: { schema: { type: object, required: [type, format], properties: { type: { type: string, enum: [ringkasan, program, sekolah, peserta, asesmen, aktivitas, materi, ifp, tindak_lanjut, evaluasi] }, format: { type: string, enum: [xlsx, pdf] }, program_id: { type: integer }, from: { type: string, format: date }, to: { type: string, format: date } } } } } }
+      responses: { "202": { description: "id, status" }, "403": { description: Scope tidak mengizinkan ekspor } }
+  /reports/{id}:
+    get:
+      summary: Status laporan & download_url (kedaluwarsa)
+      parameters: [ { name: id, in: path, required: true, schema: { type: string } } ]
+      responses: { "200": { description: OK } }
+  /webhooks/payments/{provider}:
+    post:
+      summary: Webhook payment gateway
+      security: []
+      description: |
+        Header `X-Signature` = HMAC-SHA256 (hex) dari badan mentah dengan rahasia `HUB_PAYMENT_WEBHOOK_SECRET`.
+        Idempoten per (provider, event_id) dan per transaction_id.
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: X-Signature, in: header, required: true, schema: { type: string } }
+      requestBody: { content: { application/json: { schema: { type: object, required: [event_id], properties: { event_id: { type: string }, status: { type: string, example: paid }, invoice_number: { type: string }, transaction_id: { type: string }, amount: { type: string }, paid_at: { type: string }, payer_name: { type: string } } } } } }
+      responses:
+        "200": { description: "result: dialokasikan / duplicate / transaksi_sudah_tercatat / diabaikan / invoice_tidak_ditemukan" }
+        "401": { description: Signature tidak valid }

@@ -1,5 +1,7 @@
 # Pluto Edukasi v1.3
 
+> **Instalasi dari GitHub lewat Terminal cPanel:** lihat [INSTALASI-DARI-GITHUB.md](INSTALASI-DARI-GITHUB.md).
+
 Dahulu bernama Pluto Hub. Situs publik ber-CMS untuk produk ekosistem Pluto (Studio, Kelas, Marketplace, Bimbel, format .pluto)
 sekaligus pusat kendali program pelatihan guru dan implementasi pembelajaran digital ekosistem Pluto Edukasi (PT SEN):
 registrasi & angkatan workshop, kehadiran QR, asesmen & sertifikat, hak layanan & tagihan, peta sekolah,

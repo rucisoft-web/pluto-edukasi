@@ -1,0 +1,1 @@
+import{r as e}from"./rolldown-runtime-BLXQ4ufn.js";import{t}from"./browser-CTj3SRC_.js";var n=e(t(),1);window.plutoQr=(e,t)=>{e&&n.toCanvas(e,t,{width:200,margin:1})};
